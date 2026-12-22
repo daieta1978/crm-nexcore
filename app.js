@@ -41,6 +41,9 @@
   ];
   const actLabel = (id) => (ACT_TYPES.find((s) => s.id === id) || {}).label || id;
 
+  // Si venimos del enlace "olvidé mi contraseña", Supabase agrega type=recovery a la URL.
+  const cameFromRecovery = /type=recovery/.test(location.hash + location.search);
+
   // ---------------------------------------------------------------- backend
   const cfg = window.CRM_CONFIG || {};
   const useSupabase = !!(cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase);
@@ -62,8 +65,18 @@
       },
       onAuthChange(cb) {
         sb.auth.onAuthStateChange((ev) => {
-          if (ev === "SIGNED_IN" || ev === "SIGNED_OUT") cb();
+          if (ev === "PASSWORD_RECOVERY") cb("recovery");
+          else if (ev === "SIGNED_IN" || ev === "SIGNED_OUT") cb(ev);
         });
+      },
+      async resetPassword(email) {
+        ok(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }));
+      },
+      async updatePassword(password) {
+        ok(await sb.auth.updateUser({ password }));
+      },
+      async resendConfirm(email) {
+        ok(await sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: location.origin + location.pathname } }));
       },
       async signIn(email, password) {
         ok(await sb.auth.signInWithPassword({ email, password }));
@@ -127,6 +140,16 @@
       onAuthChange(cb) {
         listener = cb;
       },
+      async resetPassword() {
+        throw new Error("En modo demo no se envían emails. Registrá un usuario nuevo.");
+      },
+      async updatePassword(password) {
+        const u = me();
+        if (!u) throw new Error("Sesión vencida");
+        u.pass = await hash(u.email + ":" + password);
+        save();
+      },
+      async resendConfirm() {},
       async signIn(email, password) {
         const u = db.users.find((x) => x.email === email.toLowerCase());
         if (!u || u.pass !== (await hash(email.toLowerCase() + ":" + password))) throw new Error("Email o contraseña incorrectos");
@@ -595,42 +618,106 @@
   }
 
   // ---------------------------------------------------------------- login
-  let signUpMode = false;
-  function setAuthMode(up) {
-    signUpMode = up;
-    $("#name-field").classList.toggle("hidden", !up);
-    $("#auth-submit").textContent = up ? "Crear cuenta" : "Ingresar";
-    $("#auth-title").textContent = up ? "Crear cuenta" : "Ingresar";
-    $("#auth-subtitle").textContent = up ? "Creá tu usuario" : "Ingresá con tu usuario";
-    $("#auth-toggle").textContent = up ? "¿Ya tenés cuenta? Ingresá" : "¿No tenés cuenta? Registrate";
+  // Modos: login | signup | forgot (pedir email) | recovery (elegir contraseña nueva)
+  let authMode = "login";
+  const AUTH_TEXT = {
+    login: { title: "Ingresar", sub: "Ingresá con tu usuario", btn: "Ingresar" },
+    signup: { title: "Crear cuenta", sub: "Creá tu usuario", btn: "Crear cuenta" },
+    forgot: { title: "Recuperar contraseña", sub: "Te enviamos un email con un enlace para elegir una contraseña nueva.", btn: "Enviar enlace" },
+    recovery: { title: "Nueva contraseña", sub: "Elegí tu nueva contraseña.", btn: "Guardar contraseña" },
+  };
+  function setAuthMode(mode) {
+    authMode = mode;
+    const t = AUTH_TEXT[mode];
+    const f = $("#auth-form").elements;
+    $("#auth-title").textContent = t.title;
+    $("#auth-subtitle").textContent = t.sub;
+    $("#auth-submit").textContent = t.btn;
+    $("#name-field").classList.toggle("hidden", mode !== "signup");
+    $("#email-field").classList.toggle("hidden", mode === "recovery");
+    f.email.required = mode !== "recovery";
+    $("#password-field").classList.toggle("hidden", mode === "forgot");
+    f.password.required = mode !== "forgot";
+    f.password.autocomplete = mode === "login" ? "current-password" : "new-password";
+    $("#password2-field").classList.toggle("hidden", mode !== "recovery");
+    f.password2.required = mode === "recovery";
+    $("#forgot-link").classList.toggle("hidden", mode !== "login");
+    $("#auth-toggle").classList.toggle("hidden", mode === "recovery");
+    $("#auth-toggle").textContent = mode === "login" ? "¿No tenés cuenta? Registrate" : "Volver a ingresar";
     $("#auth-msg").textContent = "";
+    $("#auth-msg").className = "auth-msg";
   }
   $("#auth-toggle").addEventListener("click", (e) => {
     e.preventDefault();
-    setAuthMode(!signUpMode);
+    setAuthMode(authMode === "login" ? "signup" : "login");
   });
+  $("#forgot-link").addEventListener("click", (e) => {
+    e.preventDefault();
+    setAuthMode("forgot");
+  });
+  const spanishError = (m) =>
+    ({
+      "Invalid login credentials": "Email o contraseña incorrectos.",
+      "Email not confirmed": "Todavía no confirmaste tu email. Revisá tu casilla (y spam) o pedí que te lo reenviemos.",
+      "User already registered": "Ese email ya está registrado. Ingresá o usá “¿Olvidaste tu contraseña?”.",
+      "Failed to fetch": "No hay conexión con la base de datos. Revisá que el proyecto de Supabase esté activo.",
+      "New password should be different from the old password.": "La contraseña nueva tiene que ser distinta de la anterior.",
+    }[m] || m);
   $("#auth-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target.elements;
     const msg = $("#auth-msg");
+    const email = f.email.value.trim();
     msg.className = "auth-msg";
     msg.textContent = "Procesando...";
     try {
-      if (signUpMode) {
-        const r = await api.signUp(f.email.value.trim(), f.password.value, f.full_name.value.trim());
+      if (authMode === "forgot") {
+        await api.resetPassword(email);
+        setAuthMode("login");
+        msg.className = "auth-msg ok";
+        msg.textContent = "Si el email está registrado, te llegó un enlace para elegir una contraseña nueva. Revisá también spam.";
+        return;
+      }
+      if (authMode === "recovery") {
+        if (f.password.value !== f.password2.value) throw new Error("Las contraseñas no coinciden.");
+        await api.updatePassword(f.password.value);
+        history.replaceState(null, "", location.pathname + "#/inicio");
+        setAuthMode("login");
+        toast("Contraseña actualizada");
+        await boot();
+        return;
+      }
+      if (authMode === "signup") {
+        const r = await api.signUp(email, f.password.value, f.full_name.value.trim());
         if (r.needsConfirm) {
+          setAuthMode("login");
           msg.className = "auth-msg ok";
           msg.textContent = "Te enviamos un email para confirmar la cuenta. Confirmalo y después ingresá.";
-          setAuthMode(false);
           return;
         }
       } else {
-        await api.signIn(f.email.value.trim(), f.password.value);
+        await api.signIn(email, f.password.value);
       }
       msg.textContent = "";
       await boot();
     } catch (err) {
-      msg.textContent = err.message === "Invalid login credentials" ? "Email o contraseña incorrectos" : err.message;
+      msg.textContent = spanishError(err.message);
+      if (err.message === "Email not confirmed") {
+        const a = document.createElement("a");
+        a.href = "#";
+        a.textContent = " Reenviar email de confirmación";
+        a.onclick = async (ev) => {
+          ev.preventDefault();
+          try {
+            await api.resendConfirm(email);
+            msg.className = "auth-msg ok";
+            msg.textContent = "Listo, te reenviamos el email de confirmación.";
+          } catch (e2) {
+            msg.textContent = spanishError(e2.message);
+          }
+        };
+        msg.appendChild(a);
+      }
     }
   });
   $("#logout").addEventListener("click", async () => {
@@ -639,12 +726,13 @@
   });
 
   async function boot() {
+    if (authMode === "recovery") return; // primero tiene que elegir la contraseña nueva
     state.user = await api.getUser();
     $("#demo-badge").classList.toggle("hidden", api.mode !== "local");
     if (!state.user) {
       $("#app-view").classList.add("hidden");
       $("#auth-view").classList.remove("hidden");
-      if (signUpMode) setAuthMode(false);
+      if (authMode === "signup") setAuthMode("login");
       $("#auth-form").elements.password.value = "";
       return;
     }
@@ -661,7 +749,13 @@
   }
 
   let booting = false;
-  api.onAuthChange(async () => {
+  function showRecovery() {
+    setAuthMode("recovery");
+    $("#app-view").classList.add("hidden");
+    $("#auth-view").classList.remove("hidden");
+  }
+  api.onAuthChange(async (ev) => {
+    if (ev === "recovery") return showRecovery();
     if (booting) return;
     booting = true;
     try {
@@ -670,5 +764,6 @@
       booting = false;
     }
   });
-  boot();
+  if (cameFromRecovery && api.mode === "supabase") showRecovery();
+  else boot();
 })();

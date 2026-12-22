@@ -207,3 +207,8 @@ dialog::backdrop { background: rgba(15,27,38,.55); backdrop-filter: blur(2px); }
   .toolbar select { flex: 1; min-width: 140px; }
   .toolbar-sum { margin-left: 0; width: 100%; }
 }
+
+.forgot { margin: -6px 0 14px; text-align: right; font-size: 13px; }
+.forgot a { text-decoration: none; font-weight: 500; }
+.forgot a:hover { text-decoration: underline; }
+.forgot:has(a.hidden) { display: none; }

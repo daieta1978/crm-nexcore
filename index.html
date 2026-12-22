@@ -36,12 +36,16 @@
           <label id="name-field" class="hidden">Nombre
             <input name="full_name" autocomplete="name" />
           </label>
-          <label>Email
+          <label id="email-field">Email
             <input name="email" type="email" required autocomplete="email" placeholder="nombre@empresa.com" />
           </label>
-          <label>Contraseña
+          <label id="password-field">Contraseña
             <input name="password" type="password" required minlength="6" autocomplete="current-password" placeholder="Mínimo 6 caracteres" />
           </label>
+          <label id="password2-field" class="hidden">Repetí la contraseña
+            <input name="password2" type="password" minlength="6" autocomplete="new-password" />
+          </label>
+          <p class="forgot"><a href="#" id="forgot-link">¿Olvidaste tu contraseña?</a></p>
           <button type="submit" class="btn primary" id="auth-submit">Ingresar</button>
         </form>
         <p class="auth-msg" id="auth-msg"></p>
