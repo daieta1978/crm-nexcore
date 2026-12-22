@@ -10,7 +10,11 @@
   const moneyOrDash = (n) => (n === null || n === undefined || n === "" ? '<span class="muted">—</span>' : money(n));
   const isUrl = (u) => /^https?:\/\//i.test(String(u || ""));
   const fmtDate = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("es-AR") : "");
-  const today = () => new Date().toISOString().slice(0, 10);
+  const today = () => {
+    // Fecha local: con toISOString (UTC) a la noche ya daba el día siguiente.
+    const d = new Date();
+    return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+  };
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
   function toast(msg) {
     const t = $("#toast");
@@ -40,6 +44,30 @@
     { id: "nota", label: "📝 Nota" },
   ];
   const actLabel = (id) => (ACT_TYPES.find((s) => s.id === id) || {}).label || id;
+
+  const INV_STATUS = [
+    { id: "pendiente", label: "Pendiente" },
+    { id: "parcial", label: "Cobro parcial" },
+    { id: "cobrada", label: "Cobrada" },
+    { id: "anulada", label: "Anulada" },
+  ];
+  const CURRENCIES = [
+    { id: "ARS", label: "Pesos (ARS)", sign: "$" },
+    { id: "USD", label: "Dólares (USD)", sign: "US$" },
+  ];
+  const moneyCur = (n, cur) =>
+    (CURRENCIES.find((c) => c.id === cur) || { sign: cur }).sign + "\u00a0" + Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const invBalance = (x) => (x.status === "anulada" ? 0 : Number(x.amount) - Number(x.collected_amount || 0));
+  const invOpen = (x) => x.status === "pendiente" || x.status === "parcial";
+  const invOverdue = (x) => invOpen(x) && !!x.due_date && x.due_date < today();
+  const invTag = (x) =>
+    (invOverdue(x) ? '<span class="tag late">Vencida</span> ' : "") +
+    (invOverdue(x) && x.status === "pendiente" ? "" : `<span class="tag inv-${esc(x.status)}">${esc((INV_STATUS.find((s) => s.id === x.status) || {}).label || x.status)}</span>`);
+  // Pesos y dólares nunca se suman entre sí: un renglón por moneda.
+  function sumByCurrency(rows, fn) {
+    const lines = CURRENCIES.map((c) => ({ c, t: rows.filter((x) => x.currency === c.id).reduce((a, x) => a + fn(x), 0) })).filter((x) => x.t > 0);
+    return lines.length ? lines.map((x) => `<div>${moneyCur(x.t, x.c.id)}</div>`).join("") : "<div>—</div>";
+  }
 
   // Si venimos del enlace "olvidé mi contraseña", Supabase agrega type=recovery a la URL.
   const cameFromRecovery = /type=recovery/.test(location.hash + location.search);
@@ -124,7 +152,7 @@
         return {};
       }
     };
-    const db = Object.assign({ users: [], session: null, companies: [], contacts: [], deals: [], activities: [] }, load());
+    const db = Object.assign({ users: [], session: null, companies: [], contacts: [], deals: [], activities: [], invoices: [] }, load());
     const save = () => localStorage.setItem(K, JSON.stringify(db));
     let listener = () => {};
     async function hash(s) {
@@ -197,10 +225,11 @@
       async remove(table, id) {
         const i = db[table].findIndex((x) => x.id === id && visible(x));
         if (i < 0) throw new Error("Sin permiso");
+        if (table === "companies" && db.invoices.some((x) => x.company_id === id)) throw new Error("violates foreign key constraint (invoices)");
         db[table].splice(i, 1);
         // simular "on delete set null"
         const refs = { companies: "company_id", contacts: "contact_id", deals: "deal_id" }[table];
-        if (refs) ["contacts", "deals", "activities"].forEach((t) => db[t].forEach((x) => x[refs] === id && (x[refs] = null)));
+        if (refs) ["contacts", "deals", "activities", "invoices"].forEach((t) => db[t].forEach((x) => x[refs] === id && (x[refs] = null)));
         save();
       },
     };
@@ -211,13 +240,20 @@
   // ---------------------------------------------------------------- estado
   let savedView = "tablero";
   try { savedView = localStorage.getItem("nexcore_deal_view") || "tablero"; } catch {}
-  const state = { dealView: savedView, dealFilters: { stage: "", responsible: "", quarter: "" }, user: null, data: { companies: [], contacts: [], deals: [], activities: [] }, view: "inicio", q: "" };
+  const state = { dealView: savedView, dealFilters: { stage: "", responsible: "", quarter: "" }, invFilters: { status: "", currency: "", month: "" }, invError: "", user: null, data: { companies: [], contacts: [], deals: [], activities: [], invoices: [] }, view: "inicio", q: "" };
   const byId = (table, id) => state.data[table].find((x) => x.id === id);
   const contactName = (c) => (c ? [c.first_name, c.last_name].filter(Boolean).join(" ") : "");
 
   async function loadAll() {
-    const [companies, contacts, deals, activities] = await Promise.all(["companies", "contacts", "deals", "activities"].map((t) => api.list(t)));
-    state.data = { companies, contacts, deals, activities };
+    // Facturas va aparte: si falla (ej: todavía no se corrió facturas.sql), el resto de la app sigue andando.
+    let invError = "";
+    const loadInvoices = api.list("invoices").catch((err) => {
+      invError = err.message || "Error desconocido";
+      return [];
+    });
+    const [companies, contacts, deals, activities, invoices] = await Promise.all(["companies", "contacts", "deals", "activities"].map((t) => api.list(t)).concat(loadInvoices));
+    state.invError = invError;
+    state.data = { companies, contacts, deals, activities, invoices };
   }
 
   // ---------------------------------------------------------------- formularios
@@ -237,6 +273,7 @@
     },
     companies: {
       title: "Empresa",
+      fem: true,
       fields: [
         { k: "name", l: "Nombre", req: true, full: true },
         { k: "industry", l: "Rubro" },
@@ -265,8 +302,59 @@
         { k: "notes", l: "Próximo paso / comentarios", type: "textarea", full: true },
       ],
     },
+    invoices: {
+      title: "Factura",
+      fem: true,
+      fields: [
+        { k: "number", l: "N° de factura", req: true, placeholder: "Ej: A 0001-00001234" },
+        { k: "company_id", l: "Cliente (empresa)", type: "select", req: true, options: opts("companies", (r) => r.name) },
+        { k: "deal_id", l: "Negocio (opcional)", type: "select", full: true, options: () => opts("deals", (r) => {
+          const co = byId("companies", r.company_id);
+          return (co && !String(r.title).includes(co.name) ? co.name + " · " : "") + r.title;
+        })() },
+        { k: "description", l: "Concepto", full: true },
+        { k: "issue_date", l: "Fecha de emisión", type: "date", req: true },
+        { k: "due_date", l: "Vencimiento del pago", type: "date" },
+        { k: "currency", l: "Moneda", type: "select", options: () => CURRENCIES.map((c) => ({ v: c.id, l: c.label })) },
+        { k: "amount", l: "Total de la factura (con IVA)", type: "number", req: true },
+        { k: "status", l: "Estado", type: "select", full: true, options: () => INV_STATUS.map((s) => ({ v: s.id, l: s.label })) },
+        { k: "collected_amount", l: "Monto cobrado hasta ahora", type: "number" },
+        { k: "collected_date", l: "Fecha de cobro", type: "date" },
+        { k: "notes", l: "Notas (retenciones, forma de pago, etc.)", type: "textarea", full: true },
+      ],
+      onOpen(el) {
+        const sync = () => {
+          const s = el.status.value;
+          el.collected_amount.closest("label").classList.toggle("hidden", s !== "parcial");
+          el.collected_date.closest("label").classList.toggle("hidden", s !== "parcial" && s !== "cobrada");
+          if ((s === "parcial" || s === "cobrada") && !el.collected_date.value) el.collected_date.value = today();
+        };
+        el.status.addEventListener("change", sync);
+        el.deal_id.addEventListener("change", () => {
+          const d = byId("deals", el.deal_id.value);
+          if (d && d.company_id && !el.company_id.value) el.company_id.value = d.company_id;
+        });
+        sync();
+      },
+      // El monto cobrado siempre queda coherente con el estado.
+      normalize(row) {
+        if (!(row.amount > 0)) throw new Error("El total de la factura tiene que ser mayor que cero.");
+        if (row.due_date && row.due_date < row.issue_date) throw new Error("El vencimiento no puede ser anterior a la fecha de emisión.");
+        if (row.status === "cobrada") row.collected_amount = row.amount;
+        else if (row.status === "parcial") {
+          if (!(row.collected_amount > 0 && row.collected_amount < row.amount))
+            throw new Error("En un cobro parcial, el monto cobrado tiene que ser mayor que cero y menor que el total. Si ya cobraste todo, elegí “Cobrada”.");
+        } else {
+          row.collected_amount = 0;
+          row.collected_date = null;
+        }
+        if (row.collected_amount > 0 && !row.collected_date) row.collected_date = today();
+        return row;
+      },
+    },
     activities: {
       title: "Actividad",
+      fem: true,
       fields: [
         { k: "subject", l: "Asunto", req: true, full: true },
         { k: "type", l: "Tipo", type: "select", options: () => ACT_TYPES.map((s) => ({ v: s.id, l: s.label })) },
@@ -284,7 +372,7 @@
     const ent = ENTITIES[table];
     const r = record || defaults || {};
     modalCtx = { table, record };
-    $("#modal-title").textContent = (record ? "Editar " : "Nuevo ") + ent.title.toLowerCase();
+    $("#modal-title").textContent = (record ? "Editar " : ent.fem ? "Nueva " : "Nuevo ") + ent.title.toLowerCase();
     $("#modal-fields").innerHTML = ent.fields
       .map((f) => {
         const v = r[f.k] ?? "";
@@ -292,7 +380,7 @@
         const req = f.req ? " required" : "";
         if (f.type === "select") {
           const o = f.options().map((x) => `<option value="${esc(x.v)}"${x.v === v ? " selected" : ""}>${esc(x.l)}</option>`).join("");
-          return `<label${cls}>${f.l}<select name="${f.k}">${o}</select></label>`;
+          return `<label${cls}>${f.l}<select name="${f.k}"${req}>${o}</select></label>`;
         }
         if (f.type === "textarea") return `<label${cls}>${f.l}<textarea name="${f.k}">${esc(v)}</textarea></label>`;
         if (f.type === "checkbox") return `<label class="check${f.full ? " full" : ""}"><input type="checkbox" name="${f.k}"${v ? " checked" : ""}/> ${f.l}</label>`;
@@ -302,6 +390,7 @@
       .join("");
     $("#modal-delete").classList.toggle("hidden", !record);
     $("#modal-error").classList.add("hidden");
+    if (ent.onOpen) ent.onOpen($("#modal-form").elements);
     $("#modal").showModal();
     const first = $("#modal-fields input, #modal-fields select");
     if (first) first.focus();
@@ -317,7 +406,7 @@
       else if (f.type === "number") row[f.k] = el.value === "" ? null : Number(el.value);
       else row[f.k] = el.value.trim() === "" ? null : el.value.trim();
     });
-    return row;
+    return ent.normalize ? ent.normalize(row) : row;
   }
 
   $("#modal-form").addEventListener("submit", async (e) => {
@@ -335,19 +424,20 @@
     }
   });
   // El formulario está en la capa superior (showModal), así que el error se muestra dentro de él.
-  function showModalError(err) {
+  function showModalError(err, action = "guardar") {
     const raw = String((err && err.message) || err);
     let txt = raw;
     if (/multiple \(or no\) rows|0 rows|Cannot coerce/i.test(raw)) txt = "No tenés permiso para modificar este registro (pertenece a otro usuario).";
     else if (/row-level security/i.test(raw)) txt = "No tenés permiso para guardar este registro.";
     else if (/Failed to fetch|NetworkError/i.test(raw)) txt = "No hay conexión con la base de datos. Revisá tu internet o que Supabase esté activo.";
     else if (/JWT|expired|not authenticated/i.test(raw)) txt = "Tu sesión venció. Cerrá sesión y volvé a ingresar.";
+    else if (/foreign key constraint/i.test(raw) && /invoices/i.test(raw)) txt = "Esta empresa tiene facturas cargadas. Primero eliminá o reasigná sus facturas.";
     else if (/check constraint/i.test(raw)) txt = "Algún valor no es válido para la base de datos (" + raw + ").";
     const el = $("#modal-error");
-    el.textContent = "No se pudo guardar: " + txt + (txt === raw ? "" : "  [Detalle: " + raw + "]");
+    el.textContent = "No se pudo " + action + ": " + txt + (txt === raw ? "" : "  [Detalle: " + raw + "]");
     el.classList.remove("hidden");
     el.scrollIntoView({ block: "nearest" });
-    console.error("Error al guardar", err);
+    console.error("Error al " + action, err);
   }
   $("#modal-cancel").addEventListener("click", () => $("#modal").close());
   $("#modal-delete").addEventListener("click", async () => {
@@ -359,7 +449,7 @@
       toast("Eliminado");
       await refresh();
     } catch (err) {
-      showModalError(err);
+      showModalError(err, "eliminar");
     }
   });
 
@@ -394,6 +484,11 @@
           ["Ganado", money(sum(won))],
           ["Tareas pendientes", pending.length],
         ];
+        if (!state.invError) {
+          const unpaid = d.invoices.filter(invOpen);
+          cards.push(["Por cobrar", `<div class="money-lines">${sumByCurrency(unpaid, invBalance)}</div>`]);
+          cards.push(["Facturas vencidas", unpaid.filter(invOverdue).length]);
+        }
         const t = today();
         return `
           <div class="cards">${cards.map(([l, v]) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`).join("")}</div>
@@ -541,6 +636,112 @@
         });
       },
     },
+    facturas: {
+      title: "Facturación",
+      newTable: "invoices",
+      ready: () => !state.invError,
+      render() {
+        if (state.invError) {
+          const missing = /invoices/.test(state.invError) && /schema cache|does not exist/i.test(state.invError);
+          return `<div class="panel"><div class="empty">${
+            missing
+              ? "Falta un paso para activar este módulo: correr el archivo <b>supabase/facturas.sql</b> en Supabase (SQL Editor → New query → Run) y recargar esta página."
+              : "No se pudieron cargar las facturas: " + esc(state.invError)
+          }</div></div>`;
+        }
+        const f = state.invFilters;
+        const all = state.data.invoices;
+        const months = [...new Set(all.map((x) => x.issue_date.slice(0, 7)))].sort().reverse();
+        if (f.month && !months.includes(f.month)) f.month = "";
+        // Los totales respetan búsqueda, mes y moneda, pero no el filtro de estado.
+        const base = all.filter((x) => {
+          const co = byId("companies", x.company_id);
+          const d = byId("deals", x.deal_id);
+          if (f.currency && x.currency !== f.currency) return false;
+          if (f.month && !x.issue_date.startsWith(f.month)) return false;
+          return match(x.number, co && co.name, d && d.title, x.description, x.notes);
+        });
+        const byStatus = {
+          abiertas: invOpen,
+          vencidas: invOverdue,
+          parcial: (x) => x.status === "parcial",
+          cobrada: (x) => x.status === "cobrada",
+          anulada: (x) => x.status === "anulada",
+        };
+        const list = base
+          .filter((x) => !f.status || byStatus[f.status](x))
+          .sort((a, b) => (a.issue_date === b.issue_date ? (a.created_at < b.created_at ? 1 : -1) : a.issue_date < b.issue_date ? 1 : -1));
+        const valid = base.filter((x) => x.status !== "anulada");
+        const cards = [
+          ["Facturado", sumByCurrency(valid, (x) => Number(x.amount))],
+          ["Cobrado", sumByCurrency(valid, (x) => Number(x.collected_amount || 0))],
+          ["Por cobrar", sumByCurrency(valid, invBalance)],
+          ["Vencido", sumByCurrency(valid.filter(invOverdue), invBalance), "danger"],
+        ];
+        const sel = (k, label, list) =>
+          `<select data-inv-filter="${k}" aria-label="${label}"><option value="">${label}</option>${list
+            .map((o) => `<option value="${esc(o.v)}"${f[k] === o.v ? " selected" : ""}>${esc(o.l)}</option>`)
+            .join("")}</select>`;
+        const monthLabel = (m) => new Date(m + "-01T00:00:00").toLocaleDateString("es-AR", { month: "long", year: "numeric" });
+        const head = `<div class="cards">${cards
+          .map(([l, v, cls]) => `<div class="card"><div class="label">${l}</div><div class="value money-lines ${cls || ""}">${v}</div></div>`)
+          .join("")}</div>
+          <div class="toolbar">
+            ${sel("status", "Todos los estados", [
+              { v: "abiertas", l: "Por cobrar" },
+              { v: "vencidas", l: "Vencidas" },
+              { v: "parcial", l: "Cobro parcial" },
+              { v: "cobrada", l: "Cobradas" },
+              { v: "anulada", l: "Anuladas" },
+            ])}
+            ${sel("month", "Todos los meses", months.map((m) => ({ v: m, l: monthLabel(m) })))}
+            ${sel("currency", "Todas las monedas", CURRENCIES.map((c) => ({ v: c.id, l: c.label })))}
+            <span class="toolbar-sum">${list.length} ${list.length === 1 ? "factura" : "facturas"}</span>
+          </div>`;
+        if (all.length && !list.length) return head + `<div class="panel"><div class="empty">Ninguna factura coincide con la búsqueda o los filtros.</div></div>`;
+        const rows = list.map((x) => {
+          const co = byId("companies", x.company_id);
+          return {
+            id: x.id,
+            cells: [
+              `<b>${esc(x.number)}</b>`,
+              esc(co ? co.name : ""),
+              `<span class="num">${moneyCur(x.amount, x.currency)}</span>`,
+              `<span class="num">${invOpen(x) ? moneyCur(invBalance(x), x.currency) : '<span class="muted">—</span>'}</span>`,
+              invTag(x),
+              invOpen(x) ? `<button class="btn small" data-collect="${x.id}">Marcar cobrada</button>` : x.status === "cobrada" ? `<span class="muted small">Cobrada el ${fmtDate(x.collected_date)}</span>` : "",
+              fmtDate(x.due_date),
+              fmtDate(x.issue_date),
+              `<span class="clip" title="${esc(x.description)}">${esc(x.description)}</span>`,
+            ],
+          };
+        });
+        return head + table(["N°", "Cliente", "Total", "Falta cobrar", "Estado", "Cobro", "Vencimiento", "Emisión", "Concepto"], rows, "invoices");
+      },
+      after() {
+        document.querySelectorAll("[data-inv-filter]").forEach((el) =>
+          el.addEventListener("change", () => {
+            state.invFilters[el.dataset.invFilter] = el.value;
+            render();
+          })
+        );
+        document.querySelectorAll("[data-collect]").forEach((b) =>
+          b.addEventListener("click", async () => {
+            const inv = byId("invoices", b.dataset.collect);
+            if (!inv) return;
+            b.disabled = true;
+            try {
+              await api.update("invoices", inv.id, { status: "cobrada", collected_amount: inv.amount, collected_date: today() });
+              toast("Factura " + inv.number + " cobrada");
+              await refresh();
+            } catch (err) {
+              b.disabled = false;
+              toast("Error: " + err.message);
+            }
+          })
+        );
+      },
+    },
     contactos: {
       title: "Contactos",
       newTable: "contacts",
@@ -606,13 +807,14 @@
     const v = VIEWS[state.view] || VIEWS.inicio;
     $("#view-title").textContent = v.title;
     $("#search").classList.toggle("hidden", state.view === "inicio");
+    $("#new-btn").classList.toggle("hidden", !!v.ready && !v.ready());
     document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === state.view));
     $("#view").innerHTML = v.render();
     if (v.after) v.after();
   }
 
   $("#view").addEventListener("click", (e) => {
-    if (e.target.closest("a[href]")) return; // links (ej: carpeta) no abren el formulario
+    if (e.target.closest("a[href], button")) return; // links y botones de la fila no abren el formulario
     const el = e.target.closest("[data-table][data-id]");
     if (!el) return;
     const rec = byId(el.dataset.table, el.dataset.id);
@@ -620,7 +822,7 @@
   });
   $("#new-btn").addEventListener("click", () => {
     const v = VIEWS[state.view] || VIEWS.inicio;
-    openForm(v.newTable, null, v.newTable === "deals" ? { stage: "prospecto", last_interaction: today() } : v.newTable === "activities" ? { type: "tarea", due_date: today() } : {});
+    openForm(v.newTable, null, v.newTable === "deals" ? { stage: "prospecto", last_interaction: today() } : v.newTable === "activities" ? { type: "tarea", due_date: today() } : v.newTable === "invoices" ? { issue_date: today(), currency: "ARS", status: "pendiente" } : {});
   });
   $("#search").addEventListener("input", (e) => {
     state.q = e.target.value;

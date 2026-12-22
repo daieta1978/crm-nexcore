@@ -5,6 +5,7 @@ CRM básico, sin servidor propio y gratis de alojar:
 - **Login por usuario** (email + contraseña) con Supabase Auth.
 - **Cada usuario ve solo sus datos** (reglas RLS en la base). Los usuarios con rol `admin` ven todo.
 - Contactos, Empresas, Negocios (tablero por etapas con arrastrar y soltar), Actividades/tareas.
+- Facturación: registro de facturas (pesos o dólares) y su estado de cobro: pendiente, parcial, cobrada, vencida o anulada. Es control interno, no emite facturas ante ARCA.
 - Búsqueda en cada pantalla y panel de Inicio con totales.
 
 Sin configurar Supabase la app arranca en **modo demo** (datos solo en el navegador), útil para probarla.
@@ -16,12 +17,13 @@ Sin configurar Supabase la app arranca en **modo demo** (datos solo en el navega
 | `index.html`, `styles.css`, `app.js`, `logo.png` | La app (HTML/JS puro, sin build) |
 | `config.js` | Acá van la URL y la clave pública de Supabase |
 | `supabase/schema.sql` | Tablas + seguridad por usuario. Se pega una sola vez en Supabase |
+| `supabase/facturas.sql` | Tabla de facturas y cobros. Se corre después de `schema.sql` |
 
 ## Puesta en marcha (todo gratis)
 
 ### 1. Base de datos y login: Supabase
 1. Crear cuenta en https://supabase.com y un proyecto nuevo (plan Free).
-2. Ir a **SQL Editor → New query**, pegar todo `supabase/schema.sql` y tocar **Run**.
+2. Ir a **SQL Editor → New query**, pegar todo `supabase/schema.sql` y tocar **Run**. Después, lo mismo con `supabase/facturas.sql`.
 3. Ir a **Project Settings → API** y copiar **Project URL** y la **anon public key**.
 4. Pegarlas en `config.js`.
 
