@@ -1,4 +1,4 @@
-/* CRM Nexcore - app de una sola página, sin build.
+/* SI-NEX - app de una sola página, sin build.
    Backend: Supabase (Auth + Postgres con RLS). Sin configuración => modo demo local. */
 (function () {
   "use strict";
@@ -782,6 +782,28 @@
   });
   // Enlace de email vencido o inválido: Supabase vuelve con #error=...&error_code=...
   const linkError = new URLSearchParams(location.hash.replace(/^#\/?/, "")).get("error_code");
+  // Aviso de versión nueva: compara el ?v= de app.js publicado con el que está corriendo.
+  (function watchVersion() {
+    const cur = (document.querySelector('script[src*="app.js"]') || {}).src || "";
+    const mine = (cur.match(/v=(\w+)/) || [])[1];
+    if (!mine) return;
+    async function check() {
+      try {
+        const html = await (await fetch(location.pathname, { cache: "no-store" })).text();
+        const latest = (html.match(/app\.js\?v=(\w+)/) || [])[1];
+        if (latest && latest !== mine && !$("#update-bar")) {
+          const bar = document.createElement("div");
+          bar.id = "update-bar";
+          bar.innerHTML = 'Hay una versión nueva de SI-NEX. <button class="btn primary small">Actualizar</button>';
+          bar.querySelector("button").onclick = () => location.reload();
+          document.body.appendChild(bar);
+        }
+      } catch {}
+    }
+    setInterval(check, 5 * 60 * 1000);
+    window.addEventListener("focus", check);
+  })();
+
   if (linkError) {
     history.replaceState(null, "", location.pathname);
     setAuthMode(cameFromRecovery || linkError === "otp_expired" ? "forgot" : "login");
