@@ -296,6 +296,7 @@
       })
       .join("");
     $("#modal-delete").classList.toggle("hidden", !record);
+    $("#modal-error").classList.add("hidden");
     $("#modal").showModal();
     const first = $("#modal-fields input, #modal-fields select");
     if (first) first.focus();
@@ -325,9 +326,24 @@
       toast("Guardado");
       await refresh();
     } catch (err) {
-      toast("Error: " + err.message);
+      showModalError(err);
     }
   });
+  // El formulario está en la capa superior (showModal), así que el error se muestra dentro de él.
+  function showModalError(err) {
+    const raw = String((err && err.message) || err);
+    let txt = raw;
+    if (/multiple \(or no\) rows|0 rows|Cannot coerce/i.test(raw)) txt = "No tenés permiso para modificar este registro (pertenece a otro usuario).";
+    else if (/row-level security/i.test(raw)) txt = "No tenés permiso para guardar este registro.";
+    else if (/Failed to fetch|NetworkError/i.test(raw)) txt = "No hay conexión con la base de datos. Revisá tu internet o que Supabase esté activo.";
+    else if (/JWT|expired|not authenticated/i.test(raw)) txt = "Tu sesión venció. Cerrá sesión y volvé a ingresar.";
+    else if (/check constraint/i.test(raw)) txt = "Algún valor no es válido para la base de datos (" + raw + ").";
+    const el = $("#modal-error");
+    el.textContent = "No se pudo guardar: " + txt + (txt === raw ? "" : "  [Detalle: " + raw + "]");
+    el.classList.remove("hidden");
+    el.scrollIntoView({ block: "nearest" });
+    console.error("Error al guardar", err);
+  }
   $("#modal-cancel").addEventListener("click", () => $("#modal").close());
   $("#modal-delete").addEventListener("click", async () => {
     const { table, record } = modalCtx;
@@ -338,7 +354,7 @@
       toast("Eliminado");
       await refresh();
     } catch (err) {
-      toast("Error: " + err.message);
+      showModalError(err);
     }
   });
 

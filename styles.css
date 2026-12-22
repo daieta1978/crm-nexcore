@@ -212,3 +212,5 @@ dialog::backdrop { background: rgba(15,27,38,.55); backdrop-filter: blur(2px); }
 .forgot a { text-decoration: none; font-weight: 500; }
 .forgot a:hover { text-decoration: underline; }
 .forgot:has(a.hidden) { display: none; }
+
+.modal-error { background: #fff1f1; border: 1px solid #ffd0d2; color: var(--danger); padding: 10px 12px; border-radius: 8px; font-size: 14px; margin: 4px 0 12px; }
