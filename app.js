@@ -49,7 +49,10 @@
   const useSupabase = !!(cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase);
 
   function supabaseBackend() {
-    const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+    // Sin bloqueo entre pestañas: una pestaña trabada no debe dejar en blanco a las demás.
+    const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
+      auth: { lock: async (_name, _timeout, fn) => await fn() },
+    });
     const ok = ({ data, error }) => {
       if (error) throw new Error(error.message);
       return data;
@@ -64,9 +67,11 @@
         return { id: u.id, email: u.email, role: (prof.data && prof.data.role) || "user" };
       },
       onAuthChange(cb) {
+        // Importante: no llamar a Supabase dentro de este callback (traba el cliente).
+        // Por eso se difiere con setTimeout.
         sb.auth.onAuthStateChange((ev) => {
-          if (ev === "PASSWORD_RECOVERY") cb("recovery");
-          else if (ev === "SIGNED_IN" || ev === "SIGNED_OUT") cb(ev);
+          if (ev === "PASSWORD_RECOVERY") setTimeout(() => cb("recovery"), 0);
+          else if (ev === "SIGNED_IN" || ev === "SIGNED_OUT") setTimeout(() => cb(ev), 0);
         });
       },
       async resetPassword(email) {
@@ -741,9 +746,20 @@
     await boot();
   });
 
+  const withTimeout = (pr, ms) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
   async function boot() {
     if (authMode === "recovery") return; // primero tiene que elegir la contraseña nueva
-    state.user = await api.getUser();
+    try {
+      state.user = await withTimeout(api.getUser(), 12000);
+    } catch (err) {
+      // Nunca dejar la pantalla en blanco: si falla, mostrar el ingreso con el motivo.
+      state.user = null;
+      $("#app-view").classList.add("hidden");
+      $("#auth-view").classList.remove("hidden");
+      $("#auth-msg").className = "auth-msg";
+      $("#auth-msg").textContent = "No se pudo conectar con la base de datos. Revisá tu conexión y recargá la página.";
+      return;
+    }
     $("#demo-badge").classList.toggle("hidden", api.mode !== "local");
     if (!state.user) {
       $("#app-view").classList.add("hidden");
@@ -772,6 +788,8 @@
   }
   api.onAuthChange(async (ev) => {
     if (ev === "recovery") return showRecovery();
+    // Supabase repite SIGNED_IN al volver a la pestaña: si ya hay usuario, no recargar todo.
+    if (ev === "SIGNED_IN" && state.user) return;
     if (booting) return;
     booting = true;
     try {
