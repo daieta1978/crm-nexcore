@@ -764,6 +764,18 @@
       booting = false;
     }
   });
-  if (cameFromRecovery && api.mode === "supabase") showRecovery();
+  // Enlace de email vencido o inválido: Supabase vuelve con #error=...&error_code=...
+  const linkError = new URLSearchParams(location.hash.replace(/^#\/?/, "")).get("error_code");
+  if (linkError) {
+    history.replaceState(null, "", location.pathname);
+    setAuthMode(cameFromRecovery || linkError === "otp_expired" ? "forgot" : "login");
+    const m = $("#auth-msg");
+    m.className = "auth-msg";
+    m.textContent =
+      linkError === "otp_expired"
+        ? "El enlace del email venció o ya se usó. Pedí uno nuevo acá abajo y abrilo apenas te llegue."
+        : "No se pudo validar el enlace del email. Pedí uno nuevo.";
+    boot();
+  } else if (cameFromRecovery && api.mode === "supabase") showRecovery();
   else boot();
 })();
