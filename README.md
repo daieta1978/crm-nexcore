@@ -5,6 +5,7 @@ CRM básico, sin servidor propio y gratis de alojar:
 - **Login por usuario** (email + contraseña) con Supabase Auth.
 - **Cada usuario ve solo sus datos** (reglas RLS en la base). Los usuarios con rol `admin` ven todo.
 - Contactos, Empresas, Negocios (tablero por etapas con arrastrar y soltar), Actividades/tareas.
+- Forecast: monto esperado por trimestre, ponderado por la probabilidad de cierre de cada estado (ajustable en pantalla). Usa los negocios ya cargados, sin cambios en la base.
 - Búsqueda en cada pantalla y panel de Inicio con totales.
 
 Sin configurar Supabase la app arranca en **modo demo** (datos solo en el navegador), útil para probarla.

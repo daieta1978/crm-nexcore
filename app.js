@@ -32,6 +32,33 @@
   const stageLabel = (id) => (STAGES.find((s) => s.id === id) || {}).label || id;
   const CLOSED = ["ganado", "perdido", "pausa"];
   const stageTag = (id) => `<span class="tag stage-${esc(id)}">${esc(stageLabel(id))}</span>`;
+
+  // ---- Forecast: cuánto se espera cerrar por trimestre
+  const DEFAULT_PROB = { prospecto: 10, contactado: 25, propuesta: 50, negociacion: 75 };
+  const PROB_KEY = "nexcore_forecast_prob";
+  function loadProb() {
+    const prob = Object.assign({}, DEFAULT_PROB);
+    try {
+      const saved = JSON.parse(localStorage.getItem(PROB_KEY)) || {};
+      Object.keys(prob).forEach((k) => Number.isFinite(saved[k]) && saved[k] >= 0 && saved[k] <= 100 && (prob[k] = saved[k]));
+    } catch {}
+    return prob;
+  }
+  // Un trimestre es un entero (año * 4 + 0..3), así se comparan y ordenan directo.
+  const quarterOf = (date) => date.getFullYear() * 4 + Math.floor(date.getMonth() / 3);
+  const quarterLabel = (q) => (q % 4) + 1 + "Q " + Math.floor(q / 4);
+  // Trimestre de cierre: manda "Cierre estimado"; si no hay, el campo Quarter ("4Q", "Q1", "1Q 2027").
+  // Sin año escrito, se toma el trimestre más cercano a la última interacción (en empate, el futuro).
+  function dealQuarter(x) {
+    if (x.close_date) return quarterOf(new Date(x.close_date + "T00:00:00"));
+    const m = String(x.quarter || "").trim().match(/^(?:([1-4])\s*[QT]|[QT]\s*([1-4]))(?:[\s\/'-]*(20\d\d|\d\d))?$/i);
+    if (!m) return null;
+    const n = Number(m[1] || m[2]) - 1;
+    if (m[3]) return (Number(m[3]) % 100 + 2000) * 4 + n;
+    const ref = quarterOf(x.last_interaction ? new Date(x.last_interaction + "T00:00:00") : new Date(x.created_at || Date.now()));
+    return [-1, 0, 1].map((dy) => (Math.floor(ref / 4) + dy) * 4 + n).reduce((a, b) => (Math.abs(b - ref) <= Math.abs(a - ref) ? b : a));
+  }
+
   const ACT_TYPES = [
     { id: "llamada", label: "📞 Llamada" },
     { id: "reunion", label: "🤝 Reunión" },
@@ -211,7 +238,7 @@
   // ---------------------------------------------------------------- estado
   let savedView = "tablero";
   try { savedView = localStorage.getItem("nexcore_deal_view") || "tablero"; } catch {}
-  const state = { dealView: savedView, dealFilters: { stage: "", responsible: "", quarter: "" }, user: null, data: { companies: [], contacts: [], deals: [], activities: [] }, view: "inicio", q: "" };
+  const state = { dealView: savedView, dealFilters: { stage: "", responsible: "", quarter: "" }, forecast: { responsible: "", period: "", prob: loadProb(), probOpen: false }, user: null, data: { companies: [], contacts: [], deals: [], activities: [] }, view: "inicio", q: "" };
   const byId = (table, id) => state.data[table].find((x) => x.id === id);
   const contactName = (c) => (c ? [c.first_name, c.last_name].filter(Boolean).join(" ") : "");
 
@@ -258,7 +285,7 @@
         { k: "partner", l: "Partner que cotiza" },
         { k: "responsible", l: "Responsable" },
         { k: "last_interaction", l: "Última interacción", type: "date" },
-        { k: "quarter", l: "Quarter", placeholder: "Ej: 4Q" },
+        { k: "quarter", l: "Quarter", placeholder: "Ej: 1Q 2027" },
         { k: "close_date", l: "Cierre estimado", type: "date" },
         { k: "ref_number", l: "N° (ID planilla)", type: "number" },
         { k: "folder_url", l: "Link carpeta propuesta", type: "url", full: true, placeholder: "https://..." },
@@ -538,6 +565,186 @@
               toast("Error: " + err.message);
             }
           });
+        });
+      },
+    },
+    forecast: {
+      title: "Forecast",
+      newTable: "deals",
+      // Un renglón por negocio ganado o abierto. Perdidos y en pausa no entran.
+      rows() {
+        const { responsible, prob } = state.forecast;
+        const now = new Date();
+        const current = quarterOf(now);
+        return state.data.deals
+          .filter((x) => x.stage === "ganado" || x.stage in prob)
+          .filter((x) => !responsible || (x.responsible || "") === responsible)
+          .map((x) => {
+            const won = x.stage === "ganado";
+            const q = dealQuarter(x);
+            const pct = won ? 100 : prob[x.stage];
+            const value = Number(x.value || 0);
+            const late = !won && q !== null && (q < current || (!!x.close_date && new Date(x.close_date + "T23:59:59") < now));
+            return { x, won, q, pct, value, weighted: (value * pct) / 100, late, period: q === null ? "sin-fecha" : late ? "atrasados" : String(q) };
+          })
+          .filter(({ x }) => {
+            const co = byId("companies", x.company_id);
+            return match(x.title, contactName(byId("contacts", x.contact_id)), co && co.name, x.notes, x.brand, x.product, x.partner, x.responsible, x.quarter, x.ref_number);
+          });
+      },
+      render() {
+        const f = state.forecast;
+        const rows = this.rows();
+        const current = quarterOf(new Date());
+        const sum = (list, k) => list.reduce((a, r) => a + r[k], 0);
+        const plural = (n) => n + (n === 1 ? " negocio" : " negocios");
+        const summary = (period) => {
+          const all = rows.filter((r) => r.period === period);
+          const open = all.filter((r) => !r.won);
+          return { period, n: all.length, openN: open.length, won: sum(all.filter((r) => r.won), "value"), open: sum(open, "value"), weighted: sum(open, "weighted"), total: sum(all, "weighted") };
+        };
+        const periodLabel = (p) => (p === "atrasados" ? "Atrasados" : p === "sin-fecha" ? "Sin fecha" : quarterLabel(Number(p)));
+
+        // Indicadores
+        const now = summary(String(current));
+        const late = summary("atrasados");
+        const next = rows.filter((r) => !r.won && !r.late && r.q > current);
+        const cards = [
+          [`Forecast ${quarterLabel(current)}`, money(now.total), "Ganado + abierto ponderado"],
+          [`Ganado ${quarterLabel(current)}`, money(now.won), plural(now.n - now.openN)],
+          ["Próximos trimestres", money(sum(next, "weighted")), plural(next.length) + ", ponderado"],
+          ["Atrasados", money(late.weighted), plural(late.n) + ", ponderado", late.n ? "danger" : ""],
+        ];
+
+        // Gráfico: del trimestre más viejo con datos (hasta 3 atrás) a 3 adelante
+        const withData = new Set(rows.map((r) => r.period));
+        let from = current - 3;
+        while (from < current && !withData.has(String(from))) from++;
+        const cols = [];
+        for (let q = from; q <= current + 3; q++) cols.push(summary(String(q)));
+        const max = Math.max(...cols.map((c) => c.total));
+        const amount = (n) => Math.round(n).toLocaleString("es-AR");
+        const short = (n) => (n >= 1e6 ? (n / 1e6).toLocaleString("es-AR", { maximumFractionDigits: 1 }) + " M" : amount(n));
+        const chart = `<div class="panel fc-chart"><h3>Forecast por trimestre <span class="muted small">US$</span></h3>
+          <div class="fc-legend"><span><i class="won"></i>Ganado</span><span><i class="weighted"></i>Abierto ponderado</span></div>
+          ${
+            max > 0
+              ? `<div class="fc-plot">${cols
+                  .map((c) => {
+                    const seg = (k) => (c[k] > 0 ? `<i class="${k}" style="flex-grow:${c[k]}"></i>` : "");
+                    const text = `${periodLabel(c.period)}: forecast ${money(c.total)}, ganado ${money(c.won)}, abierto ponderado ${money(c.weighted)}, abierto sin ponderar ${money(c.open)}`;
+                    return `<div class="fc-col${c.period === String(current) ? " current" : ""}" tabindex="0" role="img" aria-label="${esc(text)}" data-tip="${c.period}">
+                      <div class="fc-bar"><b>${c.total > 0 ? short(c.total) : "0"}</b><div class="fc-stack" style="height:${((c.total / max) * 180).toFixed(1)}px">${seg("weighted")}${seg("won")}</div></div>
+                      <span>${periodLabel(c.period)}</span></div>`;
+                  })
+                  .join("")}</div><div class="fc-tip hidden" id="fc-tip"></div>`
+              : `<div class="empty">Todavía no hay montos para mostrar en estos trimestres.</div>`
+          }</div>`;
+        this.cols = cols;
+
+        // Resumen por período
+        const order = [...withData].filter((p) => /^\d+$/.test(p)).sort((a, b) => a - b);
+        const periods = ["atrasados", "sin-fecha"].filter((p) => withData.has(p));
+        const all = order.concat(periods);
+        if (f.period && !withData.has(f.period)) f.period = "";
+        const periodTable = `<div class="panel fc-periods"><h3>Resumen por período <span class="muted small">US$</span></h3>${
+          all.length
+            ? `<table><thead><tr><th>Período</th><th class="r">Ganado</th><th class="r">Abierto</th><th class="r">Ponderado</th><th class="r">Forecast</th></tr></thead><tbody>${all
+                .map(summary)
+                .map(
+                  (s) => `<tr data-fc-period="${s.period}" class="${f.period === s.period ? "sel" : ""}"><td>${
+                    s.period === "atrasados" ? '<span class="tag late">Atrasados</span>' : periodLabel(s.period)
+                  }</td>${["won", "open", "weighted"].map((k) => `<td class="r">${amount(s[k])}</td>`).join("")}<td class="r"><b>${amount(s.total)}</b></td></tr>`
+                )
+                .join("")}</tbody></table>`
+            : `<div class="empty">No hay negocios para el forecast.</div>`
+        }</div>`;
+
+        // Filtros y probabilidades
+        const responsibles = [...new Set(state.data.deals.map((x) => x.responsible).filter(Boolean))].sort();
+        const option = (v, l, cur) => `<option value="${esc(v)}"${cur === v ? " selected" : ""}>${esc(l)}</option>`;
+        const list = rows
+          .filter((r) => (f.period ? r.period === f.period : !r.won))
+          .sort((a, b) => (a.q ?? Infinity) - (b.q ?? Infinity) || b.weighted - a.weighted || 0);
+        const noValue = rows.filter((r) => !r.won && !r.value).length;
+        const filters = `<div class="toolbar"><select data-fc="responsible" aria-label="Responsable">${option("", "Todos los responsables", f.responsible)}${responsibles.map((r) => option(r, r, f.responsible)).join("")}</select></div>`;
+        const probs = `<details class="panel fc-prob"${f.probOpen ? " open" : ""}><summary>Probabilidad de cierre por estado</summary>
+          <div class="fc-prob-body">${STAGES.filter((s) => s.id in f.prob)
+            .map((s) => `<label>${s.label} (%)<input type="number" min="0" max="100" step="5" data-prob="${s.id}" value="${f.prob[s.id]}" /></label>`)
+            .join("")}<button type="button" class="btn ghost small" id="fc-reset">Restablecer</button></div>
+          <p class="muted small">El ponderado es el monto multiplicado por esta probabilidad. Ganado cuenta al 100%; Perdido y En pausa no suman. Se guarda en este navegador.</p></details>`;
+        const dealRows = list.map(({ x, pct, value, weighted, late: isLate, q }) => {
+          const co = byId("companies", x.company_id);
+          return {
+            id: x.id,
+            cells: [
+              `<b>${esc(co ? co.name : "")}</b>`,
+              `<span class="clip">${esc(x.product || x.title)}</span>`,
+              stageTag(x.stage),
+              q === null ? '<span class="muted">Sin fecha</span>' : `${quarterLabel(q)}${isLate ? ' <span class="tag late">Atrasado</span>' : ""}`,
+              `<span class="num">${value ? money(value) : '<span class="muted">Sin monto</span>'}</span>`,
+              `<span class="num">${pct}%</span>`,
+              `<span class="num">${value ? money(weighted) : '<span class="muted">—</span>'}</span>`,
+              esc(x.responsible),
+            ],
+          };
+        });
+        return `${filters}
+          <div class="cards fc-cards">${cards.map(([l, v, sub, cls]) => `<div class="card"><div class="label">${l}</div><div class="value ${cls || ""}">${v}</div><div class="muted small">${sub}</div></div>`).join("")}</div>
+          <div class="grid-2 fc-grid">${chart}${periodTable}</div>
+          ${probs}
+          <div class="toolbar"><select data-fc="period" aria-label="Período">${option("", "Negocios abiertos", f.period)}${all.map((p) => option(p, periodLabel(p), f.period)).join("")}</select>
+            <span class="toolbar-sum">${plural(list.length)} · ${money(sum(list, "weighted"))} ponderado${noValue ? ` · ${noValue} sin monto` : ""}</span></div>
+          <div class="fc-deals">${dealRows.length ? table(["Cliente", "Solución / Producto", "Estado", "Cierre", "Monto USD", "Prob.", "Ponderado", "Responsable"], dealRows, "deals") : `<div class="panel"><div class="empty">Ningún negocio coincide con la búsqueda o los filtros.</div></div>`}</div>`;
+      },
+      after() {
+        const f = state.forecast;
+        const saveProb = () => {
+          try { localStorage.setItem(PROB_KEY, JSON.stringify(f.prob)); } catch {}
+          render();
+        };
+        document.querySelectorAll("[data-fc]").forEach((el) =>
+          el.addEventListener("change", () => {
+            f[el.dataset.fc] = el.value;
+            render();
+          })
+        );
+        document.querySelectorAll("[data-fc-period]").forEach((el) =>
+          el.addEventListener("click", () => {
+            f.period = f.period === el.dataset.fcPeriod ? "" : el.dataset.fcPeriod;
+            render();
+          })
+        );
+        $(".fc-prob").addEventListener("toggle", (e) => (f.probOpen = e.target.open));
+        document.querySelectorAll("[data-prob]").forEach((el) =>
+          el.addEventListener("change", () => {
+            if (el.value !== "") f.prob[el.dataset.prob] = Math.min(100, Math.max(0, Number(el.value)));
+            saveProb();
+          })
+        );
+        $("#fc-reset").addEventListener("click", () => {
+          f.prob = Object.assign({}, DEFAULT_PROB);
+          saveProb();
+        });
+        const tip = $("#fc-tip");
+        document.querySelectorAll("[data-tip]").forEach((el) => {
+          const show = () => {
+            const c = this.cols.find((x) => x.period === el.dataset.tip);
+            tip.innerHTML = `<b>${quarterLabel(Number(c.period))}</b>${[["Ganado", c.won, "won"], ["Abierto ponderado", c.weighted, "weighted"], ["Abierto sin ponderar", c.open, ""]]
+              .map(([l, v, k]) => `<div><i class="${k}"></i><strong>${money(v)}</strong> ${l}</div>`)
+              .join("")}`;
+            tip.classList.remove("hidden");
+            const box = tip.parentElement;
+            // Al costado de la columna, para no taparla; a la izquierda si no entra a la derecha.
+            const right = el.offsetLeft + el.offsetWidth;
+            const left = right + tip.offsetWidth + 8 <= box.clientWidth ? right : el.offsetLeft - tip.offsetWidth;
+            tip.style.left = Math.max(8, left) + "px";
+          };
+          const hide = () => tip.classList.add("hidden");
+          el.addEventListener("pointerenter", show);
+          el.addEventListener("focus", show);
+          el.addEventListener("pointerleave", hide);
+          el.addEventListener("blur", hide);
         });
       },
     },

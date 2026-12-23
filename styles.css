@@ -166,6 +166,42 @@ td a.folder { font-weight: 500; text-decoration: none; }
 .deal .v { color: var(--primary); font-weight: 600; font-size: 14px; margin-top: 6px; }
 .deal .s { color: var(--muted); font-size: 12px; margin-top: 3px; }
 
+/* Forecast */
+.card .value.danger { color: var(--danger); }
+.r { text-align: right; font-variant-numeric: tabular-nums; }
+tr.sel, tbody tr.sel:hover { background: var(--primary-soft); }
+.fc-grid { margin-bottom: 16px; }
+.fc-chart { position: relative; }
+.fc-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 14px 18px 0; font-size: 13px; color: var(--muted); }
+.fc-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.fc-chart i.won { background: #0a8f5b; }
+.fc-chart i.weighted { background: #5b8def; }
+.fc-plot { display: flex; padding: 14px 12px 16px; }
+.fc-col { flex: 1; min-width: 0; text-align: center; font-size: 12px; color: var(--muted); border-radius: 8px; outline-offset: -2px; }
+.fc-col:hover, .fc-col:focus { background: #f5f7fa; }
+.fc-col.current > span { color: var(--text); font-weight: 600; }
+.fc-bar { height: 206px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+.fc-bar b { color: var(--text); font-weight: 600; margin-bottom: 4px; }
+.fc-stack { width: 24px; display: flex; flex-direction: column; gap: 2px; border-radius: 4px 4px 0 0; overflow: hidden; }
+.fc-stack i { flex-basis: 0; }
+.fc-tip { position: absolute; top: 90px; z-index: 5; pointer-events: none; white-space: nowrap; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); padding: 10px 12px; font-size: 13px; color: var(--muted); }
+.fc-tip b, .fc-tip strong { color: var(--text); }
+.fc-tip i { display: inline-block; width: 12px; height: 3px; margin-right: 6px; vertical-align: middle; }
+.fc-prob { margin-bottom: 16px; }
+.fc-prob summary { padding: 14px 18px; cursor: pointer; font-weight: 500; }
+.fc-prob-body { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 14px; padding: 4px 18px 0; }
+.fc-prob-body label { width: 170px; }
+.fc-prob-body .btn { margin-bottom: 16px; }
+.fc-prob p { margin: 0; padding: 0 18px 16px; }
+@media (max-width: 1100px) { .fc-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .fc-prob-body label { width: calc(50% - 7px); } }
+
+.fc-periods th, .fc-periods td { padding-left: 12px; padding-right: 12px; }
+.fc-periods th:first-child, .fc-periods td:first-child { padding-left: 18px; }
+.fc-deals th, .fc-deals td { padding-left: 14px; padding-right: 10px; }
+.fc-deals .clip { max-width: 220px; }
+@media (max-width: 760px) { .cards.fc-cards .value { font-size: 20px; white-space: nowrap; } .fc-periods th, .fc-periods td { padding-left: 6px; padding-right: 6px; } }
+
 /* Modal */
 dialog { border: none; border-radius: 16px; padding: 0; width: min(560px, 94vw); max-height: 92vh; overflow: auto; box-shadow: 0 24px 64px rgba(15,27,38,.35); }
 dialog::backdrop { background: rgba(15,27,38,.55); backdrop-filter: blur(2px); }
