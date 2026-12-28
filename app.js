@@ -44,6 +44,14 @@
   // Si venimos del enlace "olvidé mi contraseña", Supabase agrega type=recovery a la URL.
   const cameFromRecovery = /type=recovery/.test(location.hash + location.search);
 
+  // Permisos (ver supabase/permisos.sql). "user" es quien se registró por su cuenta, sin habilitar.
+  const ROLES = [
+    { id: "member", label: "Usuario", detail: "ve todo, menos la pantalla Usuarios" },
+    { id: "admin", label: "Administrador", detail: "ve todo y gestiona usuarios" },
+    { id: "user", label: "Limitado", detail: "ve solo lo suyo" },
+  ];
+  const roleOf = (id) => ROLES.find((r) => r.id === id) || ROLES[2];
+
   // ---------------------------------------------------------------- backend
   const cfg = window.CRM_CONFIG || {};
   const useSupabase = !!(cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase);
@@ -147,6 +155,7 @@
       const u = me();
       return u && (r.owner_id === u.id || u.role === "admin");
     };
+    const readable = (r) => visible(r) || (me() || {}).role === "member";
     return {
       mode: "local",
       async getUser() {
@@ -208,7 +217,7 @@
       },
       async list(table) {
         if (table === "profiles") return db.users.map(({ pass, ...u }) => Object.assign({ first_name: null, last_name: null, phone: null }, u));
-        return db[table].filter(visible).slice().sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+        return db[table].filter(readable).slice().sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
       },
       async insert(table, row) {
         const r = Object.assign({ id: uuid(), owner_id: db.session, created_at: new Date().toISOString() }, row);
@@ -333,10 +342,7 @@
       { k: "last_name", l: "Apellido", req: true },
       { k: "phone", l: "Teléfono", type: "tel", placeholder: "Ej: 11 5555-1234" },
       { k: "email", l: "Mail", type: "email", req: true, locked: (r) => !!r },
-      { k: "role", l: "Permisos", type: "select", full: true, locked: (r) => !!r && r.id === state.user.id, options: () => [
-        { v: "user", l: "Usuario (ve solo lo suyo)" },
-        { v: "admin", l: "Administrador (ve todo y gestiona usuarios)" },
-      ] },
+      { k: "role", l: "Permisos", type: "select", full: true, locked: (r) => !!r && r.id === state.user.id, options: () => ROLES.map((r) => ({ v: r.id, l: `${r.label} (${r.detail})` })) },
     ],
     async save(row, record) {
       if (!record) return showCredentials(await api.manageUser(Object.assign({ action: "create" }, row)), userName(row));
@@ -416,6 +422,7 @@
     else if (/row-level security/i.test(raw)) txt = "No tenés permiso para guardar este registro.";
     else if (/Failed to fetch|NetworkError/i.test(raw)) txt = "No hay conexión con la base de datos. Revisá tu internet o que Supabase esté activo.";
     else if (/JWT|expired|not authenticated/i.test(raw)) txt = "Tu sesión venció. Cerrá sesión y volvé a ingresar.";
+    else if (/profiles_role_check/i.test(raw)) txt = "Falta correr el archivo supabase/permisos.sql en Supabase (SQL Editor → New query → Run).";
     else if (/check constraint/i.test(raw)) txt = "Algún valor no es válido para la base de datos (" + raw + ").";
     const el = $("#modal-error");
     el.textContent = "No se pudo guardar: " + txt + (txt === raw ? "" : "  [Detalle: " + raw + "]");
@@ -733,7 +740,7 @@
           `<b>${esc(u.last_name)}</b>`,
           esc(u.phone),
           esc(u.email),
-          u.role === "admin" ? `<span class="tag done">Administrador</span>` : `<span class="tag">Usuario</span>`,
+          `<span class="tag${u.role === "admin" ? " done" : ""}">${esc(roleOf(u.role).label)}</span>`,
         ],
       }));
       return table(["Nombre", "Apellido", "Teléfono", "Mail", "Permisos"], rows, "profiles");
@@ -932,7 +939,7 @@
     $("#auth-view").classList.add("hidden");
     $("#app-view").classList.remove("hidden");
     $("#user-email").textContent = state.user.email;
-    $("#user-role").textContent = state.user.role === "admin" ? "Administrador (ve todo)" : "Usuario";
+    $("#user-role").textContent = { admin: "Administrador (ve todo)", member: "Usuario (ve todo)" }[state.user.role] || "Usuario (ve solo lo suyo)";
     state.view = (location.hash.replace("#/", "") || "inicio").split("?")[0];
     try {
       await refresh();
