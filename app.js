@@ -64,7 +64,7 @@
         const u = data.session && data.session.user;
         if (!u) return null;
         const prof = await sb.from("profiles").select("role, full_name").eq("id", u.id).maybeSingle();
-        return { id: u.id, email: u.email, role: (prof.data && prof.data.role) || "user" };
+        return { id: u.id, email: u.email, role: (prof.data && prof.data.role) || "user", mustChange: !!(u.user_metadata || {}).must_change_password };
       },
       onAuthChange(cb) {
         // Importante: no llamar a Supabase dentro de este callback (traba el cliente).
@@ -78,7 +78,7 @@
         ok(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }));
       },
       async updatePassword(password) {
-        ok(await sb.auth.updateUser({ password }));
+        ok(await sb.auth.updateUser({ password, data: { must_change_password: false } }));
       },
       async resendConfirm(email) {
         ok(await sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: location.origin + location.pathname } }));
@@ -98,6 +98,17 @@
       },
       async signOut() {
         await sb.auth.signOut();
+      },
+      // Altas y contraseñas provisorias: las hace la Edge Function "usuarios", que valida que seas admin.
+      async manageUser(body) {
+        const { data, error } = await sb.functions.invoke("usuarios", { body });
+        if (!error) return data;
+        const res = error.context;
+        const detail = res && typeof res.json === "function" ? await res.json().catch(() => null) : null;
+        if (detail && detail.error) throw new Error(detail.error);
+        if (error.name === "FunctionsFetchError" || (res && res.status === 404))
+          throw new Error("No responde la función “usuarios” de Supabase. Revisá que esté publicada con ese nombre exacto y que haya conexión.");
+        throw new Error(error.message);
       },
       async list(table) {
         return ok(await sb.from(table).select("*").order("created_at", { ascending: false }));
@@ -140,7 +151,7 @@
       mode: "local",
       async getUser() {
         const u = me();
-        return u ? { id: u.id, email: u.email, role: u.role } : null;
+        return u ? { id: u.id, email: u.email, role: u.role, mustChange: !!u.must_change_password } : null;
       },
       onAuthChange(cb) {
         listener = cb;
@@ -152,7 +163,24 @@
         const u = me();
         if (!u) throw new Error("Sesión vencida");
         u.pass = await hash(u.email + ":" + password);
+        u.must_change_password = false;
         save();
+      },
+      async manageUser(body) {
+        if ((me() || {}).role !== "admin") throw new Error("Solo un administrador puede gestionar usuarios.");
+        const password = "Nx7-" + uuid().slice(0, 8);
+        let u = db.users.find((x) => x.id === body.id);
+        if (body.action === "create") {
+          const email = body.email.toLowerCase();
+          if (db.users.some((x) => x.email === email)) throw new Error("Ya existe un usuario con ese email.");
+          const { first_name, last_name, phone, role } = body;
+          u = { id: uuid(), email, first_name, last_name, full_name: first_name + " " + last_name, phone, role, created_at: new Date().toISOString() };
+          db.users.push(u);
+        }
+        u.pass = await hash(u.email + ":" + password);
+        u.must_change_password = true;
+        save();
+        return { email: u.email, password };
       },
       async resendConfirm() {},
       async signIn(email, password) {
@@ -179,6 +207,7 @@
         listener();
       },
       async list(table) {
+        if (table === "profiles") return db.users.map(({ pass, ...u }) => Object.assign({ first_name: null, last_name: null, phone: null }, u));
         return db[table].filter(visible).slice().sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
       },
       async insert(table, row) {
@@ -188,7 +217,7 @@
         return r;
       },
       async update(table, id, row) {
-        const r = db[table].find((x) => x.id === id && visible(x));
+        const r = table === "profiles" ? me().role === "admin" && db.users.find((x) => x.id === id) : db[table].find((x) => x.id === id && visible(x));
         if (!r) throw new Error("Sin permiso");
         Object.assign(r, row);
         save();
@@ -218,6 +247,21 @@
   async function loadAll() {
     const [companies, contacts, deals, activities] = await Promise.all(["companies", "contacts", "deals", "activities"].map((t) => api.list(t)));
     state.data = { companies, contacts, deals, activities };
+  }
+
+  // Usuarios del sistema: solo los carga un administrador, y si falla el resto de la app sigue andando.
+  const isAdmin = () => !!state.user && state.user.role === "admin";
+  const userName = (u) => [u.first_name, u.last_name].filter(Boolean).join(" ") || u.full_name || "";
+  async function loadUsers() {
+    state.usersError = "";
+    state.data.profiles = [];
+    if (!isAdmin()) return;
+    try {
+      state.data.profiles = await api.list("profiles");
+      if (state.data.profiles.some((u) => !("phone" in u))) state.usersError = "setup";
+    } catch (err) {
+      state.usersError = err.message || "Error desconocido";
+    }
   }
 
   // ---------------------------------------------------------------- formularios
@@ -279,20 +323,44 @@
     },
   };
 
+  ENTITIES.profiles = {
+    title: "Usuario",
+    // Los que se registraron solos tienen el nombre completo en un único campo.
+    prefill: (u) => (u.first_name || u.last_name ? u : Object.assign({}, u, { first_name: u.full_name })),
+    noDelete: true, // borrar un usuario borraría también todos sus negocios y contactos
+    fields: [
+      { k: "first_name", l: "Nombre", req: true },
+      { k: "last_name", l: "Apellido", req: true },
+      { k: "phone", l: "Teléfono", type: "tel", placeholder: "Ej: 11 5555-1234" },
+      { k: "email", l: "Mail", type: "email", req: true, locked: (r) => !!r },
+      { k: "role", l: "Permisos", type: "select", full: true, locked: (r) => !!r && r.id === state.user.id, options: () => [
+        { v: "user", l: "Usuario (ve solo lo suyo)" },
+        { v: "admin", l: "Administrador (ve todo y gestiona usuarios)" },
+      ] },
+    ],
+    async save(row, record) {
+      if (!record) return showCredentials(await api.manageUser(Object.assign({ action: "create" }, row)), userName(row));
+      const { first_name, last_name, phone, role } = row;
+      const changes = { first_name, last_name, phone, full_name: userName(row) };
+      if (record.id !== state.user.id) changes.role = role; // nadie se saca a sí mismo el rol de admin
+      await api.update("profiles", record.id, changes);
+    },
+  };
+
   let modalCtx = null;
   function openForm(table, record, defaults) {
     const ent = ENTITIES[table];
-    const r = record || defaults || {};
+    const r = (record && ent.prefill ? ent.prefill(record) : record) || defaults || {};
     modalCtx = { table, record };
     $("#modal-title").textContent = (record ? "Editar " : "Nuevo ") + ent.title.toLowerCase();
     $("#modal-fields").innerHTML = ent.fields
       .map((f) => {
         const v = r[f.k] ?? "";
         const cls = f.full ? ' class="full"' : "";
-        const req = f.req ? " required" : "";
+        const req = (f.req ? " required" : "") + (f.locked && f.locked(record) ? " disabled" : "");
         if (f.type === "select") {
           const o = f.options().map((x) => `<option value="${esc(x.v)}"${x.v === v ? " selected" : ""}>${esc(x.l)}</option>`).join("");
-          return `<label${cls}>${f.l}<select name="${f.k}">${o}</select></label>`;
+          return `<label${cls}>${f.l}<select name="${f.k}"${req}>${o}</select></label>`;
         }
         if (f.type === "textarea") return `<label${cls}>${f.l}<textarea name="${f.k}">${esc(v)}</textarea></label>`;
         if (f.type === "checkbox") return `<label class="check${f.full ? " full" : ""}"><input type="checkbox" name="${f.k}"${v ? " checked" : ""}/> ${f.l}</label>`;
@@ -300,7 +368,8 @@
         return `<label${cls}>${f.l}<input name="${f.k}" type="${f.type || "text"}" value="${esc(v)}"${req}${ph}${f.type === "number" ? ' min="0" step="any"' : ""}/></label>`;
       })
       .join("");
-    $("#modal-delete").classList.toggle("hidden", !record);
+    $("#modal-delete").classList.toggle("hidden", !record || !!ent.noDelete);
+    $("#modal-reset").classList.toggle("hidden", !(table === "profiles" && record && record.id !== state.user.id));
     $("#modal-error").classList.add("hidden");
     $("#modal").showModal();
     const first = $("#modal-fields input, #modal-fields select");
@@ -323,15 +392,20 @@
   $("#modal-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const { table, record } = modalCtx;
+    const submit = $("#modal-form button[type=submit]");
+    submit.disabled = true; // evita altas dobles por doble clic
     try {
       const row = readForm();
-      if (record) await api.update(table, record.id, row);
+      if (ENTITIES[table].save) await ENTITIES[table].save(row, record);
+      else if (record) await api.update(table, record.id, row);
       else await api.insert(table, row);
       $("#modal").close();
       toast("Guardado");
       await refresh();
     } catch (err) {
       showModalError(err);
+    } finally {
+      submit.disabled = false;
     }
   });
   // El formulario está en la capa superior (showModal), así que el error se muestra dentro de él.
@@ -350,6 +424,39 @@
     console.error("Error al guardar", err);
   }
   $("#modal-cancel").addEventListener("click", () => $("#modal").close());
+
+  // Contraseña provisoria: se muestra una sola vez, para que el admin se la pase a la persona.
+  function showCredentials({ email, password }, name) {
+    $("#cred-name").textContent = name || email;
+    $("#cred-email").textContent = email;
+    $("#cred-password").textContent = password;
+    $("#cred-copy").textContent = "Copiar datos";
+    $("#credentials").showModal();
+  }
+  $("#cred-close").addEventListener("click", () => $("#credentials").close());
+  $("#cred-copy").addEventListener("click", async () => {
+    const msg = `Acceso a SI-NEX: ${location.origin + location.pathname}\nUsuario: ${$("#cred-email").textContent}\nContraseña provisoria: ${$("#cred-password").textContent}`;
+    try {
+      await navigator.clipboard.writeText(msg);
+      $("#cred-copy").textContent = "Copiado ✓";
+    } catch {
+      $("#cred-copy").textContent = "No se pudo copiar: seleccionalo a mano";
+    }
+  });
+  $("#modal-reset").addEventListener("click", async (e) => {
+    const { record } = modalCtx;
+    if (!confirm("¿Generar una contraseña provisoria nueva para " + record.email + "? La actual deja de funcionar.")) return;
+    e.target.disabled = true;
+    try {
+      const cred = await api.manageUser({ action: "reset", id: record.id });
+      $("#modal").close();
+      showCredentials(cred, userName(record));
+    } catch (err) {
+      showModalError(err);
+    } finally {
+      e.target.disabled = false;
+    }
+  });
   $("#modal-delete").addEventListener("click", async () => {
     const { table, record } = modalCtx;
     if (!confirm("¿Eliminar este registro?")) return;
@@ -602,8 +709,47 @@
     },
   };
 
+  VIEWS.usuarios = {
+    title: "Usuarios",
+    newTable: "profiles",
+    adminOnly: true,
+    ready: () => !state.usersError,
+    render() {
+      if (state.usersError)
+        return `<div class="panel"><div class="empty">${
+          state.usersError === "setup"
+            ? "Falta un paso para activar esta pantalla: correr el archivo <b>supabase/usuarios.sql</b> en Supabase (SQL Editor → New query → Run) y recargar esta página."
+            : "No se pudieron cargar los usuarios: " + esc(state.usersError)
+        }</div></div>`;
+      if (!state.data.profiles) return `<div class="panel"><div class="empty">Cargando…</div></div>`;
+      const users = state.data.profiles
+        .filter((u) => match(userName(u), u.email, u.phone))
+        .sort((a, b) => (userName(a) || a.email || "").localeCompare(userName(b) || b.email || "", "es"));
+      if (!users.length) return `<div class="panel"><div class="empty">Ningún usuario coincide con la búsqueda.</div></div>`;
+      const rows = users.map((u) => ({
+        id: u.id,
+        cells: [
+          `<b>${esc(u.first_name || u.full_name)}</b>`,
+          `<b>${esc(u.last_name)}</b>`,
+          esc(u.phone),
+          esc(u.email),
+          u.role === "admin" ? `<span class="tag done">Administrador</span>` : `<span class="tag">Usuario</span>`,
+        ],
+      }));
+      return table(["Nombre", "Apellido", "Teléfono", "Mail", "Permisos"], rows, "profiles");
+    },
+  };
+
+  // Vista actual; las de administrador no se muestran a los demás usuarios.
+  const currentView = () => {
+    const v = VIEWS[state.view];
+    return v && (!v.adminOnly || isAdmin()) ? v : VIEWS.inicio;
+  };
+
   function render() {
-    const v = VIEWS[state.view] || VIEWS.inicio;
+    const v = currentView();
+    $("#nav-usuarios").classList.toggle("hidden", !isAdmin());
+    $("#new-btn").classList.toggle("hidden", !!v.ready && !v.ready());
     $("#view-title").textContent = v.title;
     $("#search").classList.toggle("hidden", state.view === "inicio");
     document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === state.view));
@@ -619,7 +765,7 @@
     if (rec) openForm(el.dataset.table, rec);
   });
   $("#new-btn").addEventListener("click", () => {
-    const v = VIEWS[state.view] || VIEWS.inicio;
+    const v = currentView();
     openForm(v.newTable, null, v.newTable === "deals" ? { stage: "prospecto", last_interaction: today() } : v.newTable === "activities" ? { type: "tarea", due_date: today() } : {});
   });
   $("#search").addEventListener("input", (e) => {
@@ -635,6 +781,7 @@
 
   async function refresh() {
     await loadAll();
+    await loadUsers();
     render();
   }
 
@@ -646,7 +793,9 @@
     signup: { title: "Crear cuenta", sub: "Creá tu usuario", btn: "Crear cuenta" },
     forgot: { title: "Recuperar contraseña", sub: "Te enviamos un email con un enlace para elegir una contraseña nueva.", btn: "Enviar enlace" },
     recovery: { title: "Nueva contraseña", sub: "Elegí tu nueva contraseña.", btn: "Guardar contraseña" },
+    first: { title: "Elegí tu contraseña", sub: "Es tu primer ingreso con una contraseña provisoria. Elegí una propia para continuar.", btn: "Guardar y entrar" },
   };
+  const choosingPassword = (mode) => mode === "recovery" || mode === "first";
   function setAuthMode(mode) {
     authMode = mode;
     const t = AUTH_TEXT[mode];
@@ -655,13 +804,13 @@
     $("#auth-subtitle").textContent = t.sub;
     $("#auth-submit").textContent = t.btn;
     $("#name-field").classList.toggle("hidden", mode !== "signup");
-    $("#email-field").classList.toggle("hidden", mode === "recovery");
-    f.email.required = mode !== "recovery";
+    $("#email-field").classList.toggle("hidden", choosingPassword(mode));
+    f.email.required = !choosingPassword(mode);
     $("#password-field").classList.toggle("hidden", mode === "forgot");
     f.password.required = mode !== "forgot";
     f.password.autocomplete = mode === "login" ? "current-password" : "new-password";
-    $("#password2-field").classList.toggle("hidden", mode !== "recovery");
-    f.password2.required = mode === "recovery";
+    $("#password2-field").classList.toggle("hidden", !choosingPassword(mode));
+    f.password2.required = choosingPassword(mode);
     $("#forgot-link").classList.toggle("hidden", mode !== "login");
     $("#auth-toggle").classList.toggle("hidden", mode === "recovery");
     $("#auth-toggle").textContent = mode === "login" ? "¿No tenés cuenta? Registrate" : "Volver a ingresar";
@@ -670,6 +819,7 @@
   }
   $("#auth-toggle").addEventListener("click", (e) => {
     e.preventDefault();
+    if (authMode === "first") api.signOut();
     setAuthMode(authMode === "login" ? "signup" : "login");
   });
   $("#forgot-link").addEventListener("click", (e) => {
@@ -699,10 +849,11 @@
         msg.textContent = "Si el email está registrado, te llegó un enlace para elegir una contraseña nueva. Revisá también spam.";
         return;
       }
-      if (authMode === "recovery") {
+      if (choosingPassword(authMode)) {
         if (f.password.value !== f.password2.value) throw new Error("Las contraseñas no coinciden.");
         await api.updatePassword(f.password.value);
         history.replaceState(null, "", location.pathname + "#/inicio");
+        f.password.value = f.password2.value = "";
         setAuthMode("login");
         toast("Contraseña actualizada");
         await boot();
@@ -766,6 +917,16 @@
       $("#auth-view").classList.remove("hidden");
       if (authMode === "signup") setAuthMode("login");
       $("#auth-form").elements.password.value = "";
+      return;
+    }
+    if (state.user.mustChange) {
+      state.user = null; // todavía no entra: primero elige su contraseña
+      $("#app-view").classList.add("hidden");
+      $("#auth-view").classList.remove("hidden");
+      if (authMode !== "first") {
+        $("#auth-form").elements.password.value = "";
+        setAuthMode("first");
+      }
       return;
     }
     $("#auth-view").classList.add("hidden");
