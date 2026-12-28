@@ -226,3 +226,14 @@ dialog::backdrop { background: rgba(15,27,38,.55); backdrop-filter: blur(2px); }
 .tag.inv-anulada { background: #eef1f5; color: #5d6b78; }
 td .btn.small { padding: 4px 10px; }
 @media (max-width: 760px) { .card .value.money-lines, .card .value .money-lines { font-size: 16px; } }
+
+/* Usuarios */
+input:disabled, select:disabled { background: #f3f5f8; color: var(--muted); cursor: not-allowed; }
+.btn:disabled { opacity: .6; cursor: default; }
+.cred { padding: 26px; }
+.cred h3 { margin: 0 0 12px; font-size: 20px; }
+.cred dl { margin: 16px 0; padding: 14px 16px; background: var(--primary-soft); border-radius: 10px; }
+.cred dt { font-size: 12px; color: var(--muted); }
+.cred dd { margin: 2px 0 12px; font-weight: 600; word-break: break-all; user-select: all; }
+.cred dd:last-child { margin-bottom: 0; }
+#cred-password { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 17px; }

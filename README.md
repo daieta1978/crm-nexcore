@@ -6,6 +6,7 @@ CRM básico, sin servidor propio y gratis de alojar:
 - **Cada usuario ve solo sus datos** (reglas RLS en la base). Los usuarios con rol `admin` ven todo.
 - Contactos, Empresas, Negocios (tablero por etapas con arrastrar y soltar), Actividades/tareas.
 - Facturación: registro de facturas (pesos o dólares) y su estado de cobro: pendiente, parcial, cobrada, vencida o anulada. Es control interno, no emite facturas ante ARCA.
+- Usuarios (solo administradores): alta con nombre, apellido, teléfono y mail. Genera una contraseña provisoria que la persona cambia en su primer ingreso.
 - Búsqueda en cada pantalla y panel de Inicio con totales.
 
 Sin configurar Supabase la app arranca en **modo demo** (datos solo en el navegador), útil para probarla.
@@ -18,6 +19,8 @@ Sin configurar Supabase la app arranca en **modo demo** (datos solo en el navega
 | `config.js` | Acá van la URL y la clave pública de Supabase |
 | `supabase/schema.sql` | Tablas + seguridad por usuario. Se pega una sola vez en Supabase |
 | `supabase/facturas.sql` | Tabla de facturas y cobros. Se corre después de `schema.sql` |
+| `supabase/usuarios.sql` | Campos de la pantalla Usuarios. Se corre después de `schema.sql` |
+| `supabase/functions/usuarios/index.ts` | Función de servidor que da de alta usuarios. Se publica en Supabase con el nombre `usuarios` |
 
 ## Puesta en marcha (todo gratis)
 
@@ -38,7 +41,8 @@ Sin configurar Supabase la app arranca en **modo demo** (datos solo en el navega
 - **Authentication → URL Configuration → Site URL**: poner la URL del sitio (para que el email de confirmación vuelva al CRM).
 - Para hacerte administrador (ver datos de todos), en SQL Editor:
   `update public.profiles set role = 'admin' where email = 'tu-correo@ejemplo.com';`
-- Si no querés que cualquiera se registre: **Authentication → Sign In / Providers → desactivar "Allow new users to sign up"** y crear los usuarios desde **Authentication → Users → Add user**.
+- Para dar de alta usuarios desde la pantalla **Usuarios**: correr `supabase/usuarios.sql` y publicar la función en **Edge Functions → Deploy a new function → Via Editor**, con el nombre `usuarios` y el contenido de `supabase/functions/usuarios/index.ts`. Usa la clave secreta que Supabase ya le da a la función: nunca hay que copiarla en el sitio.
+- Si no querés que cualquiera se registre: **Authentication → Sign In / Providers → desactivar "Allow new users to sign up"**. El alta desde la pantalla Usuarios sigue funcionando.
 
 ## Seguridad
 La clave `anon` es pública por diseño. Lo que protege los datos son las políticas RLS del `schema.sql`:

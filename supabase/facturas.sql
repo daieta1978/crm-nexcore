@@ -47,6 +47,15 @@ create policy "editar propios" on public.invoices for update
 create policy "borrar propios" on public.invoices for delete
   using (owner_id = auth.uid() or public.is_admin());
 
+-- Si ya se corrió permisos.sql, los usuarios habilitados también ven las facturas de todos.
+do $$
+begin
+  if to_regprocedure('public.is_member()') is not null then
+    drop policy if exists "habilitados ven todo" on public.invoices;
+    create policy "habilitados ven todo" on public.invoices for select to authenticated using (public.is_member());
+  end if;
+end $$;
+
 grant select, insert, update, delete on public.invoices to authenticated;
 
 -- Que la API vea la tabla nueva enseguida

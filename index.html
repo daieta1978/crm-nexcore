@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Poppins:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=202612221400" />
+  <link rel="stylesheet" href="styles.css?v=202612281430" />
 </head>
 <body>
   <!-- Pantalla de login -->
@@ -69,6 +69,7 @@
         <a href="#/contactos" data-view="contactos"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg><span>Contactos</span></a>
         <a href="#/empresas" data-view="empresas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V5l8-3v19M12 9h8v12M7 8h2M7 12h2M7 16h2M15 13h2M15 17h2M2 21h20"/></svg><span>Empresas</span></a>
         <a href="#/actividades" data-view="actividades"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>Actividades</span></a>
+        <a href="#/usuarios" data-view="usuarios" id="nav-usuarios" class="hidden"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6 7-6 1.5 0 2.8.3 4 .8M18 14v6M15 17h6"/></svg><span>Usuarios</span></a>
       </nav>
       <div class="user-box">
         <div id="user-email" class="small"></div>
@@ -99,6 +100,7 @@
       <p class="modal-error hidden" id="modal-error"></p>
       <div class="modal-actions">
         <button type="button" class="btn danger hidden" id="modal-delete">Eliminar</button>
+        <button type="button" class="btn ghost hidden" id="modal-reset">Generar contraseña nueva</button>
         <span class="spacer"></span>
         <button type="button" class="btn ghost" id="modal-cancel">Cancelar</button>
         <button type="submit" class="btn primary">Guardar</button>
@@ -106,10 +108,28 @@
     </form>
   </dialog>
 
+  <!-- Contraseña provisoria de un usuario -->
+  <dialog id="credentials">
+    <div class="cred">
+      <h3>Acceso para <span id="cred-name"></span></h3>
+      <p>Pasale estos datos. Al ingresar por primera vez va a elegir su propia contraseña.</p>
+      <dl>
+        <dt>Mail</dt><dd id="cred-email"></dd>
+        <dt>Contraseña provisoria</dt><dd id="cred-password"></dd>
+      </dl>
+      <p class="muted small">La contraseña se muestra una sola vez. Si se pierde, podés generar otra desde la ficha del usuario.</p>
+      <div class="modal-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" id="cred-close">Cerrar</button>
+        <button type="button" class="btn primary" id="cred-copy">Copiar datos</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast hidden"></div>
 
-  <script src="config.js?v=202612221400"></script>
+  <script src="config.js?v=202612281430"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/dist/umd/supabase.min.js"></script>
-  <script src="app.js?v=202612221400"></script>
+  <script src="app.js?v=202612281430"></script>
 </body>
 </html>
