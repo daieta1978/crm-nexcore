@@ -69,7 +69,7 @@ Deno.serve(async (req) => {
     const last_name = text(body.last_name);
     const phone = text(body.phone, 40) || null;
     const email = text(body.email, 254).toLowerCase();
-    const role = body.role === "admin" ? "admin" : "user";
+    const role = ["admin", "member"].includes(body.role) ? body.role : "user";
     if (!first_name || !last_name) return reply(400, { error: "Completá nombre y apellido." });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return reply(400, { error: "El email no es válido." });
 
